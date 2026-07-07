@@ -1,0 +1,6 @@
+pytest>=7.4
+
+# Optional — only needed for the modes noted:
+# anthropic>=0.34        # real Claude reasoning in hypothesis_engine.generate_llm (else heuristic fallback)
+# mcp>=1.0                # to run kintsugi/server.py as an MCP plugin
+# kubernetes>=29.0        # to implement KubernetesClusterBackend against a real cluster

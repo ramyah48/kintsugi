@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Kintsugi — AI Chaos Engineering Demo</title>
+<style>
+  :root {
+    --bg: #0f1115; --panel: #171a21; --border: #2a2f3a; --text: #e6e9ef;
+    --muted: #9aa3b2; --accent: #d9a441; --healthy: #4caf7d; --degraded: #d9a441;
+    --failed: #e2574c; --match: #4caf7d; --gap: #e2574c;
+  }
+  * { box-sizing: border-box; }
+  body {
+    background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    margin: 0; padding: 2rem 1.5rem 4rem;
+  }
+  .wrap { max-width: 900px; margin: 0 auto; }
+  h1 { font-size: 1.6rem; margin-bottom: 0.25rem; }
+  .subtitle { color: var(--muted); margin-bottom: 2rem; font-size: 0.95rem; }
+  .panel {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+    padding: 1.25rem 1.5rem; margin-bottom: 1.5rem;
+  }
+  .panel h2 { font-size: 1.05rem; margin: 0 0 1rem; color: var(--accent); }
+  .topology-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 0.75rem; }
+  .svc-card { border: 1px solid var(--border); border-radius: 8px; padding: 0.75rem; font-size: 0.82rem; }
+  .svc-card .name { font-weight: 600; margin-bottom: 0.35rem; }
+  .svc-card .prop { color: var(--muted); }
+  .form-row { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: flex-end; margin-bottom: 1rem; }
+  .field { display: flex; flex-direction: column; gap: 0.3rem; }
+  .field label { font-size: 0.78rem; color: var(--muted); }
+  select, input {
+    background: #0f1115; border: 1px solid var(--border); color: var(--text);
+    padding: 0.45rem 0.6rem; border-radius: 6px; font-size: 0.85rem;
+  }
+  button {
+    background: var(--accent); color: #1a1400; border: none; border-radius: 6px;
+    padding: 0.55rem 1.1rem; font-weight: 600; cursor: pointer; font-size: 0.85rem;
+  }
+  button:hover { filter: brightness(1.08); }
+  button.approve { background: transparent; border: 1px solid var(--accent); color: var(--accent); }
+  .canned-list { display: flex; flex-direction: column; gap: 0.5rem; }
+  .canned { display: flex; justify-content: space-between; align-items: center; border: 1px solid var(--border);
+    border-radius: 8px; padding: 0.6rem 0.9rem; font-size: 0.85rem; }
+  .canned .desc { color: var(--muted); font-size: 0.78rem; max-width: 65%; }
+  .risk-tag { font-size: 0.72rem; padding: 0.15rem 0.5rem; border-radius: 999px; font-weight: 600; }
+  .risk-low { background: rgba(76,175,125,0.15); color: var(--healthy); }
+  .risk-medium { background: rgba(217,164,65,0.15); color: var(--degraded); }
+  .risk-high { background: rgba(226,87,76,0.15); color: var(--failed); }
+  #output { min-height: 40px; }
+  .status-badge { font-size: 0.72rem; padding: 0.1rem 0.5rem; border-radius: 999px; font-weight: 700; text-transform: uppercase; }
+  .status-healthy { background: rgba(76,175,125,0.18); color: var(--healthy); }
+  .status-degraded { background: rgba(217,164,65,0.18); color: var(--degraded); }
+  .status-failed { background: rgba(226,87,76,0.18); color: var(--failed); }
+  .row { display: flex; justify-content: space-between; align-items: center; padding: 0.4rem 0; border-bottom: 1px solid var(--border); font-size: 0.85rem; }
+  .row:last-child { border-bottom: none; }
+  .verdict-banner { border-radius: 8px; padding: 0.9rem 1.1rem; margin-top: 1rem; font-size: 0.9rem; }
+  .verdict-match { background: rgba(76,175,125,0.12); border: 1px solid rgba(76,175,125,0.4); }
+  .verdict-gap { background: rgba(226,87,76,0.12); border: 1px solid rgba(226,87,76,0.4); }
+  .blocked { background: rgba(226,87,76,0.12); border: 1px solid rgba(226,87,76,0.4); border-radius: 8px; padding: 0.9rem 1.1rem; font-size: 0.9rem; }
+  .foot { color: var(--muted); font-size: 0.78rem; margin-top: 2rem; text-align: center; }
+  a { color: var(--accent); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Kintsugi</h1>
+  <div class="subtitle">AI-hypothesis-driven chaos engineering — runs entirely in your browser, no backend, no install. Same fault-propagation model as the Python package.</div>
+
+  <div class="panel">
+    <h2>Demo topology</h2>
+    <div class="topology-grid" id="topology"></div>
+  </div>
+
+  <div class="panel">
+    <h2>Canned experiments (measured backtest)</h2>
+    <div class="canned-list" id="canned"></div>
+  </div>
+
+  <div class="panel">
+    <h2>Run an experiment</h2>
+    <div class="form-row">
+      <div class="field">
+        <label>Fault type</label>
+        <select id="type">
+          <option value="pod-kill">pod-kill</option>
+          <option value="network-latency">network-latency</option>
+          <option value="cpu-stress">cpu-stress</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>Target service</label>
+        <select id="target"></select>
+      </div>
+      <div class="field">
+        <label id="magLabel">Magnitude</label>
+        <input id="magnitude" type="number" value="1.0" step="0.05">
+      </div>
+      <button onclick="runExperiment(false)">Propose + Run</button>
+      <button class="approve" onclick="runExperiment(true)">Run (pre-approved)</button>
+    </div>
+    <div id="output"></div>
+  </div>
+
+  <div class="foot">
+    Full source, MCP plugin, pytest suite, and the "why this is honest, not oversold" write-up:
+    <a href="https://github.com/ramyah48/kintsugi" target="_blank">github.com/ramyah48/kintsugi</a>
+  </div>
+</div>
+
+<script>
+// ---- Same model as kintsugi/topology.py, kintsugi/cluster_backend.py,
+// kintsugi/hypothesis_engine.py, kintsugi/scorer.py, ported to JS. ----
+
+const TOPOLOGY = {
+  "checkout-service": { replicas: 4, retry: true, breaker: true, timeout: true, criticality: "high", dependsOn: ["payment-service", "inventory-service"], external: false },
+  "payment-service": { replicas: 1, retry: false, breaker: false, timeout: false, criticality: "high", dependsOn: ["payment-gateway"], external: false },
+  "inventory-service": { replicas: 3, retry: true, breaker: false, timeout: true, criticality: "medium", dependsOn: [], external: false },
+  "payment-gateway": { replicas: 2, retry: false, breaker: false, timeout: false, criticality: "external", dependsOn: [], external: true },
+  "notification-service": { replicas: 2, retry: true, breaker: true, timeout: true, criticality: "low", dependsOn: [], external: false },
+};
+
+const CANNED = [
+  { id: "E1", type: "pod-kill", target: "payment-service", magnitude: 1.0, duration: 60,
+    desc: "Kill the only payment-service replica; does checkout-service's breaker contain it?" },
+  { id: "E2", type: "network-latency", target: "payment-service", magnitude: 250, duration: 90,
+    desc: "250ms latency on payment-service's call to payment-gateway (no timeout configured)." },
+  { id: "E3", type: "pod-kill", target: "inventory-service", magnitude: 0.33, duration: 60,
+    desc: "Kill 1 of 3 inventory-service replicas; retries should absorb it." },
+  { id: "E4", type: "cpu-stress", target: "notification-service", magnitude: 80, duration: 60,
+    desc: "80% CPU stress on an isolated, low-criticality service." },
+];
+
+function dependentsOf(name) {
+  return Object.entries(TOPOLOGY).filter(([, s]) => s.dependsOn.includes(name)).map(([n]) => n);
+}
+
+function classify(rate) {
+  if (rate < 0.05) return "healthy";
+  if (rate < 0.30) return "degraded";
+  return "failed";
+}
+
+function directEffect(type, target, magnitude) {
+  const svc = TOPOLOGY[target];
+  if (type === "pod-kill") {
+    const remaining = (1 - magnitude) * svc.replicas;
+    if (svc.replicas <= 1 || remaining < 1) return [0.90, false];
+    if (svc.retry) return [0.02, false];
+    return [Math.min(0.95, magnitude * 0.5), false];
+  }
+  if (type === "network-latency") {
+    if (svc.external) return [0.02, false];
+    if (!svc.timeout) return [0.55, true];
+    return [0.03, false];
+  }
+  if (type === "cpu-stress") {
+    const overload = magnitude / 100;
+    return [Math.max(0, overload - 0.5) * 0.4, false];
+  }
+  return [0, false];
+}
+
+function propagate(upstreamRate, dep, latencyInduced) {
+  let factor;
+  if (dep.breaker) factor = latencyInduced ? 0.6 : 0.15;
+  else if (dep.retry) factor = 0.6;
+  else factor = 0.9;
+  return Math.min(0.98, upstreamRate * factor);
+}
+
+function simulate(type, target, magnitude) {
+  const [directRate, latencyInduced] = directEffect(type, target, magnitude);
+  const outcomes = { [target]: { rate: directRate, status: classify(directRate) } };
+  for (const dep of dependentsOf(target)) {
+    const rate = propagate(directRate, TOPOLOGY[dep], latencyInduced);
+    outcomes[dep] = { rate, status: classify(rate) };
+  }
+  return outcomes;
+}
+
+const SEVERITY = { healthy: 0, degraded: 1, failed: 2 };
+
+function heuristicDirect(type, target, magnitude) {
+  const svc = TOPOLOGY[target];
+  if (type === "pod-kill") {
+    if (svc.replicas <= 1) return "failed";
+    return svc.retry ? "healthy" : "degraded";
+  }
+  if (type === "network-latency") {
+    if (svc.external) return "healthy";
+    return svc.timeout ? "healthy" : "failed";
+  }
+  if (type === "cpu-stress") return magnitude > 50 ? "degraded" : "healthy";
+  return "healthy";
+}
+
+function heuristicDependent(directStatus, dep) {
+  const sev = SEVERITY[directStatus];
+  if (sev === 0) return "healthy";
+  if (dep.breaker) return "degraded"; // assumed to trip before caller fails outright
+  if (dep.retry) return sev === 2 ? "degraded" : "healthy";
+  return sev === 2 ? "failed" : "degraded";
+}
+
+function hypothesize(type, target, magnitude) {
+  const directStatus = heuristicDirect(type, target, magnitude);
+  const predicted = { [target]: directStatus };
+  for (const dep of dependentsOf(target)) {
+    predicted[dep] = heuristicDependent(directStatus, TOPOLOGY[dep]);
+  }
+  return predicted;
+}
+
+function assessRisk(type, target, magnitude) {
+  const svc = TOPOLOGY[target];
+  const spof = svc.replicas <= 1;
+  const highValue = svc.criticality === "high";
+  const floor = (spof && highValue) ? "medium" : "low";
+  const order = { low: 0, medium: 1, high: 2 };
+  const elevate = (r) => order[r] >= order[floor] ? r : floor;
+
+  if (type === "pod-kill") {
+    if (spof && highValue) return "high";
+    return elevate(magnitude > 0.34 ? "medium" : "low");
+  }
+  if (type === "network-latency") {
+    if (magnitude > 300 && highValue) return "high";
+    return elevate(magnitude > 300 ? "medium" : floor);
+  }
+  if (type === "cpu-stress") {
+    if (magnitude > 60 && highValue) return "high";
+    return elevate(magnitude > 60 ? "medium" : floor);
+  }
+  return "medium";
+}
+
+function renderTopology() {
+  const el = document.getElementById("topology");
+  el.innerHTML = Object.entries(TOPOLOGY).map(([name, s]) => `
+    <div class="svc-card">
+      <div class="name">${name}</div>
+      <div class="prop">replicas: ${s.replicas}</div>
+      <div class="prop">retry: ${s.retry} · breaker: ${s.breaker} · timeout: ${s.timeout}</div>
+      <div class="prop">criticality: ${s.criticality}</div>
+    </div>`).join("");
+
+  const targetSel = document.getElementById("target");
+  targetSel.innerHTML = Object.keys(TOPOLOGY).map(n => `<option value="${n}">${n}</option>`).join("");
+  targetSel.value = "payment-service";
+}
+
+function renderCanned() {
+  const el = document.getElementById("canned");
+  el.innerHTML = CANNED.map(c => {
+    const risk = assessRisk(c.type, c.target, c.magnitude);
+    return `<div class="canned">
+      <div><strong>${c.id}</strong> — ${c.type} on ${c.target} (magnitude=${c.magnitude})
+        <span class="risk-tag risk-${risk}">${risk} risk</span>
+        <div class="desc">${c.desc}</div>
+      </div>
+      <button onclick="runCanned('${c.id}')">Run</button>
+    </div>`;
+  }).join("");
+}
+
+function runCanned(id) {
+  const c = CANNED.find(x => x.id === id);
+  document.getElementById("type").value = c.type;
+  document.getElementById("target").value = c.target;
+  document.getElementById("magnitude").value = c.magnitude;
+  runExperiment(true);
+}
+
+function runExperiment(approved) {
+  const type = document.getElementById("type").value;
+  const target = document.getElementById("target").value;
+  const magnitude = parseFloat(document.getElementById("magnitude").value);
+  const risk = assessRisk(type, target, magnitude);
+  const out = document.getElementById("output");
+
+  if ((risk === "medium" || risk === "high") && !approved) {
+    out.innerHTML = `<div class="blocked">
+      <strong>BLOCKED</strong> — this experiment is risk-tier <strong>${risk}</strong>
+      (target: ${target}) and needs explicit approval before it runs.
+      Click "Run (pre-approved)" to simulate a signed-off game day.
+    </div>`;
+    return;
+  }
+
+  const predicted = hypothesize(type, target, magnitude);
+  const actual = simulate(type, target, magnitude);
+
+  let anyGap = false;
+  const rows = Object.keys(actual).map(svc => {
+    const p = predicted[svc] || "healthy";
+    const a = actual[svc].status;
+    const gap = SEVERITY[a] > SEVERITY[p];
+    if (gap) anyGap = true;
+    return `<div class="row">
+      <span>${svc}</span>
+      <span>predicted: <span class="status-badge status-${p}">${p}</span> →
+      actual: <span class="status-badge status-${a}">${a}</span> ${gap ? "⚠" : ""}</span>
+    </div>`;
+  }).join("");
+
+  const verdictHtml = anyGap
+    ? `<div class="verdict-banner verdict-gap"><strong>GAP FOUND</strong> — the hypothesis was too optimistic somewhere above. That's a real resilience gap worth fixing.</div>`
+    : `<div class="verdict-banner verdict-match"><strong>MATCH</strong> — system behaved exactly as hypothesized. No surprises.</div>`;
+
+  out.innerHTML = `<div class="panel" style="margin-top:0.5rem;">
+    <div style="color:var(--muted); font-size:0.8rem; margin-bottom:0.5rem;">Risk tier: <strong>${risk}</strong> · duration ${document.getElementById("magnitude").value ? "" : ""}</div>
+    ${rows}
+    ${verdictHtml}
+  </div>`;
+}
+
+renderTopology();
+renderCanned();
+</script>
+</body>
+</html>

@@ -1,0 +1,51 @@
+"""Replays the canned experiment suite and reports measured accuracy.
+
+Run: python eval/backtest.py
+Or:  python demo.py   (calls into this)
+"""
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from kintsugi.orchestrator import run_experiment
+from kintsugi.reporter import print_report
+from eval.fixtures import EXPERIMENTS
+
+
+def run_backtest(verbose: bool = False) -> dict:
+    reports = []
+    for spec in EXPERIMENTS:
+        # approved=True: this represents a pre-approved, signed-off game day,
+        # not the CLI/MCP default (which enforces the approval gate for real).
+        report = run_experiment(spec, approved=True)
+        reports.append(report)
+        if verbose:
+            print_report(report)
+
+    n = len(reports)
+    matches = sum(1 for r in reports if r["verdict"]["overall"] == "match")
+    gaps = [r for r in reports if r["verdict"]["overall"] == "gap_found"]
+
+    summary = {
+        "n_experiments": n,
+        "hypothesis_exact_match_pct": round(100 * matches / n, 1),
+        "gaps_found": len(gaps),
+        "gap_experiment_ids": [r["experiment_id"] for r in gaps],
+    }
+    return {"summary": summary, "reports": reports}
+
+
+if __name__ == "__main__":
+    result = run_backtest(verbose=True)
+    print("\n" + "=" * 60)
+    print("BACKTEST SUMMARY")
+    print("=" * 60)
+    for k, v in result["summary"].items():
+        print(f"  {k}: {v}")
+
+    out_path = os.path.join(os.path.dirname(__file__), "backtest_results.json")
+    with open(out_path, "w") as f:
+        json.dump(result, f, indent=2)
+    print(f"\nFull results written to {out_path}")

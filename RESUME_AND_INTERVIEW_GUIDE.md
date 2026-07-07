@@ -1,0 +1,30 @@
+# Resume & Interview Guide — Kintsugi
+
+## Resume bullet (pick one)
+
+- Built an AI-hypothesis-driven chaos engineering tool that predicts a service's blast radius before a fault is injected and automatically grades the actual outcome against that prediction, surfacing a real circuit-breaker gap (breakers tuned for hard errors miss latency-based degradation) in its own demo topology.
+- Designed and shipped an MCP plugin + CLI for chaos engineering with a code-enforced blast-radius approval gate and runtime auto-abort, so an AI agent can propose and run fault-injection experiments without being able to bypass human sign-off on high-risk targets.
+
+## One-liner for a portfolio page
+
+"Kintsugi: an AI agent writes a falsifiable prediction before a chaos experiment runs, then grades reality against it — 3 of 4 canned experiments matched, one found a real resilience gap."
+
+## Anticipated interview questions
+
+**"Is this running against a real production system?"**
+No — by default it runs against `SimulatedClusterBackend`, an in-memory model of a 5-service demo topology I designed with one deliberate weak point. The fault injection logic, blast-radius gate, and grading methodology are the same ones used in real chaos programs; `KubernetesClusterBackend` (documented, not wired up) is the honest next step — same pipeline, pointed at pods that actually get killed on a `kind`/`k3s` cluster. I was deliberate about not overstating this: see the README's "How valid is this, honestly" section.
+
+**"Isn't 75% hypothesis accuracy a bad number?"**
+It's the point. A 100% match rate on 4 experiments I designed myself would mean nothing — either the topology is too simple to be interesting, or the "hypothesis" was written to match a known answer. The gap in E2 is a genuine, well-known chaos-engineering finding: circuit breakers tuned to trip on a hard error rate routinely miss slow-but-technically-alive failures. Finding and being honest about that gap is more valuable than a clean number.
+
+**"Why does the AI not just execute experiments freely?"**
+Because a confident model can still be wrong, and I didn't want the system's safety to depend on the AI's own confidence in itself. `blast_radius.py` computes a risk tier from the *experiment's configuration* (single point of failure? high criticality? how much of the blast radius?) — that's enforced in code before anything runs, independent of what the hypothesis engine predicts. Medium/high risk always requires human approval; there's no code path that bypasses it.
+
+**"What happens if the LLM call fails or hallucinates a bad answer?"**
+`hypothesis_engine.generate_llm()` wraps the Claude call in a try/except; on any failure (missing API key, network error, malformed JSON, empty predictions) it falls back to the deterministic heuristic engine and tags the reasoning so it's visible in the report. The pipeline never blocks or goes dark waiting on an LLM call.
+
+**"How would you extend this for a real company?"**
+Point `topology.py` at a real service graph (pulled from a service mesh, Backstage catalog, or a Kubernetes discovery pass instead of hand-written), implement `KubernetesClusterBackend` against a staging cluster first, and keep the blast-radius gate as the actual safety mechanism — start with tiny magnitudes and a human approving every run, and only expand as confidence builds, the same way real game-day programs ramp up.
+
+**"What would you change if you rebuilt this?"**
+I'd build the held-out topology test from the roadmap first — right now the 75%/one-gap result is measured on the same topology I designed the heuristic rules against, so it's an honest regression baseline, not proof the approach generalizes to a topology it's never seen.

@@ -1,0 +1,84 @@
+# Example Chaos Mesh custom resources corresponding to E1 and E2 in
+# eval/fixtures.py. Install Chaos Mesh first:
+#   curl -sSL https://mirrors.chaos-mesh.org/v2.6.3/install.sh | bash
+#
+# These are reference/starting-point CRs for KubernetesClusterBackend
+# (kintsugi/cluster_backend.py) to apply — they are NOT executed by this
+# repo's tests or backtest, which run entirely against
+# SimulatedClusterBackend so the project works with zero cluster setup.
+#
+# Apply directly to try it for real once Chaos Mesh + k8s/demo-services.yaml
+# are both installed:
+#   kubectl apply -f k8s/chaos-mesh-examples.yaml
+#   kubectl get podchaos,networkchaos
+
+# --- E1: pod-kill on payment-service (single replica) ---
+apiVersion: chaos-mesh.org/v1alpha1
+kind: PodChaos
+metadata:
+  name: e1-payment-service-pod-kill
+  namespace: default
+spec:
+  action: pod-kill
+  mode: all          # magnitude=1.0 in eval/fixtures.py -> all matching pods
+  selector:
+    namespaces: [default]
+    labelSelectors:
+      app: payment-service
+  duration: "60s"
+
+---
+# --- E2: network-latency on payment-service's egress (simulating a slow
+#          payment-gateway) ---
+apiVersion: chaos-mesh.org/v1alpha1
+kind: NetworkChaos
+metadata:
+  name: e2-payment-service-latency
+  namespace: default
+spec:
+  action: delay
+  mode: all
+  selector:
+    namespaces: [default]
+    labelSelectors:
+      app: payment-service
+  delay:
+    latency: "250ms"
+    jitter: "10ms"
+  duration: "90s"
+
+---
+# --- E3: pod-kill on 1 of 3 inventory-service replicas ---
+apiVersion: chaos-mesh.org/v1alpha1
+kind: PodChaos
+metadata:
+  name: e3-inventory-service-pod-kill
+  namespace: default
+spec:
+  action: pod-kill
+  mode: fixed
+  value: "1"          # magnitude=0.33 of 3 replicas -> 1 pod
+  selector:
+    namespaces: [default]
+    labelSelectors:
+      app: inventory-service
+  duration: "60s"
+
+---
+# --- E4: cpu-stress on notification-service ---
+apiVersion: chaos-mesh.org/v1alpha1
+kind: StressChaos
+metadata:
+  name: e4-notification-service-cpu-stress
+  namespace: default
+spec:
+  mode: all
+  selector:
+    namespaces: [default]
+    labelSelectors:
+      app: notification-service
+  stressors:
+    cpu:
+      workers: 2
+      load: 80          # matches magnitude=80 in eval/fixtures.py
+  duration: "60s"

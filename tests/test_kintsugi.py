@@ -11,6 +11,7 @@ from kintsugi.hypothesis_engine import generate_heuristic, Hypothesis
 from kintsugi.cluster_backend import SimulatedClusterBackend, ExecutionResult, ServiceOutcome
 from kintsugi.scorer import score
 from kintsugi import approvals, orchestrator
+from kintsugi.authorization import is_authorized
 from eval.fixtures import EXPERIMENTS
 
 
@@ -110,6 +111,36 @@ def test_cannot_approve_unknown_proposal():
         approvals.approve("does-not-exist", approved_by="ramya")
 
 
+# --- Authorization allowlist --------------------------------------------
+# A named approver isn't automatically a permitted one. Only rh, rr, and
+# ramya (kintsugi/authorization.py) may approve, regardless of how honest
+# or well-formed the name looks otherwise.
+
+@pytest.mark.parametrize("name", ["rh", "rr", "ramya", "Ramya", "RH", "  ramya  "])
+def test_authorized_names_are_accepted(name):
+    assert is_authorized(name) is True
+
+
+@pytest.mark.parametrize("name", ["random-person", "an-ai-agent", "admin", ""])
+def test_unauthorized_names_are_rejected(name):
+    assert is_authorized(name) is False
+
+
+def test_approve_rejects_a_real_but_unauthorized_name():
+    spec = ExperimentSpec(id="a8", type=ExperimentType.POD_KILL, target="payment-service", magnitude=1.0)
+    proposal = approvals.create_proposal(spec)
+    with pytest.raises(approvals.ApprovalError):
+        approvals.approve(proposal.id, approved_by="someone-not-on-the-list")
+
+
+def test_approve_accepts_an_authorized_name():
+    spec = ExperimentSpec(id="a9", type=ExperimentType.POD_KILL, target="payment-service", magnitude=1.0)
+    proposal = approvals.create_proposal(spec)
+    approved = approvals.approve(proposal.id, approved_by="rh")
+    assert approved.status == "approved"
+    assert approved.approved_by == "rh"
+
+
 def test_cannot_execute_same_proposal_twice():
     spec = ExperimentSpec(id="a6", type=ExperimentType.POD_KILL, target="inventory-service", magnitude=0.33)
     proposal = approvals.create_proposal(spec)  # auto_approved (low risk)
@@ -137,7 +168,7 @@ def test_canned_experiments_produce_expected_verdicts(experiment_id, expected_ve
     spec = next(s for s in EXPERIMENTS if s.id == experiment_id)
     proposal = orchestrator.propose_experiment(spec)
     if proposal.status == "pending_approval":
-        approvals.approve(proposal.id, approved_by="game-day-signoff (test)")
+        approvals.approve(proposal.id, approved_by="ramya")
     report = orchestrator.execute_proposal(proposal.id)
     assert report["verdict"]["overall"] == expected_verdict
 
@@ -145,6 +176,6 @@ def test_canned_experiments_produce_expected_verdicts(experiment_id, expected_ve
 def test_e1_auto_aborts_on_hard_pod_kill():
     spec = next(s for s in EXPERIMENTS if s.id == "E1")
     proposal = orchestrator.propose_experiment(spec)
-    approvals.approve(proposal.id, approved_by="game-day-signoff (test)")
+    approvals.approve(proposal.id, approved_by="ramya")
     report = orchestrator.execute_proposal(proposal.id)
     assert report["auto_aborted"] is True

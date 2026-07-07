@@ -84,6 +84,20 @@ The browser demo (`docs/index.html`) had the matching UI problem: a one-click "R
 
 Honest limits of this fix, worth saying out loud: there's no real identity/auth layer in this demo, so an MCP agent could still call `propose_experiment` and then `approve_experiment` itself in the same conversation turn — nothing here cryptographically proves a *human* approved it. What the fix actually buys is that self-approval is no longer invisible or free: it's a second, distinct, named, logged action instead of a default parameter value, which is what makes it visible in an audit trail and gives a real integration (real auth, Slack approval buttons, PagerDuty) something to hook into.
 
+### Follow-up hardening: an allowlist for WHO can approve
+
+Fixing the self-approval bug still left a gap: `approve(id, approved_by="anything I feel like typing")` accepted any non-empty string as a valid approver. A name isn't the same as permission. `kintsugi/authorization.py` adds a simple allowlist — by default `rh`, `rr`, `ramya` (case-insensitive, override with the `KINTSUGI_AUTHORIZED_APPROVERS` env var) — and `approvals.approve()` now rejects any name not on it, even a real, honestly-typed one:
+
+```bash
+python demo.py --experiment pod-kill --target payment-service --magnitude 1.0 \
+    --approve --approved-by "someone-not-on-the-list"
+# BLOCKED: 'someone-not-on-the-list' is not on the authorized approvers list (ramya, rh, rr). Approval denied.
+```
+
+The browser demo (`docs/index.html`) enforces the same list client-side: the "Approve & Run" button only becomes clickable once the typed approver name matches the allowlist *and* the typed target name matches the experiment — a real name that isn't authorized still leaves it disabled.
+
+This is still an allowlist, not real authentication — there's no password or identity proof behind the string "ramya", so it's a demonstration of the *shape* of access control, not a production auth system. The honest next step (see Roadmap) is swapping `is_authorized()` for a real check: SSO/IdP group membership for a web UI, or a verified Slack user ID for a ChatOps approval button.
+
 ## Quickstart
 
 ```bash
@@ -99,13 +113,14 @@ python demo.py --trace E2
 python demo.py --list
 
 # Ad-hoc experiment: shows the hypothesis + risk. If it's medium/high risk,
-# it's BLOCKED until you re-run with --approve and a named approver:
+# it's BLOCKED until you re-run with --approve and a NAME ON THE ALLOWLIST
+# (default: rh, rr, ramya — see kintsugi/authorization.py):
 python demo.py --experiment pod-kill --target payment-service --magnitude 1.0
 python demo.py --experiment pod-kill --target payment-service --magnitude 1.0 \
-    --approve --approved-by "Your Name"
+    --approve --approved-by "ramya"
 
-# Run the test suite (21 tests: risk assessment, heuristic predictions,
-# scoring, the approval workflow, and end-to-end verdicts):
+# Run the test suite (33 tests: risk assessment, heuristic predictions,
+# scoring, the approval workflow, the approver allowlist, and end-to-end verdicts):
 pytest -q
 
 # Run it as an MCP plugin (attach from Claude Desktop/Code/Cowork):
@@ -149,6 +164,7 @@ kintsugi/
 │   ├── experiments.py       # ExperimentSpec / ExperimentType definitions
 │   ├── blast_radius.py      # risk assessment (low/medium/high) from the experiment's config
 │   ├── approvals.py         # propose -> approve -> execute state machine (the self-approval bug fix)
+│   ├── authorization.py     # allowlist of who may approve (rh, rr, ramya by default)
 │   ├── cluster_backend.py   # SimulatedClusterBackend (default) + KubernetesClusterBackend (real, documented)
 │   ├── hypothesis_engine.py # LLM + heuristic hypothesis generation
 │   ├── scorer.py            # grades actual vs. predicted outcomes

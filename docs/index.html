@@ -335,8 +335,9 @@ function proposeExperiment() {
           <input type="text" id="confirmTarget" oninput="checkConfirm('${target}')" placeholder="${target}">
         </div>
         <div class="field">
-          <label for="approverName">Approved by (your name):</label>
-          <input type="text" id="approverName" oninput="checkConfirm('${target}')" placeholder="Your name">
+          <label for="approverName">Approved by — must be an authorized approver (${AUTHORIZED_APPROVERS.join(", ")}):</label>
+          <input type="text" id="approverName" oninput="checkConfirm('${target}')" placeholder="rh / rr / ramya">
+          <div class="hint" id="approverHint"></div>
         </div>
         <button class="danger" id="runBtn" disabled onclick="runExperiment('${type}','${target}',${magnitude})">Approve &amp; Run</button>
       </div>`;
@@ -350,10 +351,34 @@ function proposeExperiment() {
   </div>`;
 }
 
+// Mirrors kintsugi/authorization.py's default allowlist. Keep these in
+// sync manually — this static page has no way to read the Python file.
+const AUTHORIZED_APPROVERS = ["rh", "rr", "ramya"];
+
+function isAuthorizedApprover(name) {
+  return AUTHORIZED_APPROVERS.includes(name.trim().toLowerCase());
+}
+
 function checkConfirm(target) {
   const typed = document.getElementById("confirmTarget").value.trim();
   const approver = document.getElementById("approverName").value.trim();
-  document.getElementById("runBtn").disabled = !(typed === target && approver.length > 0);
+  const hint = document.getElementById("approverHint");
+  const approverOk = isAuthorizedApprover(approver);
+
+  if (approver.length === 0) {
+    hint.textContent = "";
+  } else if (approverOk) {
+    hint.textContent = "✓ authorized approver";
+    hint.style.color = "var(--healthy)";
+  } else {
+    hint.textContent = "✗ not on the authorized approvers list — request denied";
+    hint.style.color = "var(--failed)";
+  }
+
+  // The Run button only ever becomes clickable if BOTH the typed target
+  // matches AND the name is on the allowlist — a real name that isn't
+  // authorized still leaves this disabled, same as kintsugi/approvals.py.
+  document.getElementById("runBtn").disabled = !(typed === target && approverOk);
 }
 
 function runExperiment(type, target, magnitude) {

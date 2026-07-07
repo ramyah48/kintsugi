@@ -34,6 +34,7 @@ from typing import Dict, Optional
 from .experiments import ExperimentSpec
 from .blast_radius import assess_risk
 from .hypothesis_engine import generate_hypothesis, Hypothesis
+from .authorization import is_authorized, AUTHORIZED_APPROVERS
 
 
 @dataclass
@@ -67,12 +68,21 @@ def create_proposal(spec: ExperimentSpec) -> Proposal:
 
 
 def approve(proposal_id: str, approved_by: str) -> Proposal:
-    """A distinct action from executing. Requires a named approver."""
+    """A distinct action from executing. Requires a named, AUTHORIZED approver.
+
+    A name is not the same as permission — even a real, honestly-typed name
+    is rejected here unless it's on the allowlist in authorization.py.
+    """
     proposal = _STORE.get(proposal_id)
     if not proposal:
         raise ApprovalError(f"No such proposal: {proposal_id}")
     if not approved_by or not approved_by.strip():
         raise ApprovalError("approved_by is required — approvals must be attributable to a person.")
+    if not is_authorized(approved_by):
+        raise ApprovalError(
+            f"'{approved_by}' is not on the authorized approvers list "
+            f"({', '.join(sorted(AUTHORIZED_APPROVERS))}). Approval denied."
+        )
     if proposal.status == "executed":
         raise ApprovalError(f"Proposal {proposal_id} was already executed and can't be re-approved.")
     proposal.status = "approved"

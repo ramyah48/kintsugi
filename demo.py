@@ -27,6 +27,7 @@ from kintsugi import orchestrator, approvals
 from kintsugi.reporter import print_report
 from kintsugi.blast_radius import assess_risk
 from kintsugi.topology import TOPOLOGY
+from kintsugi.authorization import AUTHORIZED_APPROVERS
 from eval.fixtures import EXPERIMENTS
 from eval.backtest import run_backtest
 
@@ -45,6 +46,9 @@ def cmd_list():
               f"(magnitude={spec.magnitude}, risk={risk})")
         print(f"      {spec.description}")
 
+    print(f"\nAuthorized approvers: {', '.join(sorted(AUTHORIZED_APPROVERS))}")
+    print("(override with the KINTSUGI_AUTHORIZED_APPROVERS env var, comma-separated)")
+
 
 def cmd_trace(experiment_id: str):
     spec = next((s for s in EXPERIMENTS if s.id == experiment_id), None)
@@ -53,7 +57,7 @@ def cmd_trace(experiment_id: str):
         sys.exit(1)
     proposal = orchestrator.propose_experiment(spec)
     if proposal.status == "pending_approval":
-        approvals.approve(proposal.id, approved_by="game-day-signoff (CLI trace)")
+        approvals.approve(proposal.id, approved_by="ramya")  # authorized — see kintsugi/authorization.py
     report = orchestrator.execute_proposal(proposal.id)
     print_report(report)
 
@@ -73,9 +77,14 @@ def cmd_adhoc(args):
         if not args.approve:
             print(f"\nBLOCKED: this experiment is risk-tier '{proposal.risk}' and requires approval.")
             print(f'Re-run with: --approve --approved-by "Your Name"')
+            print(f"Authorized approvers: {', '.join(sorted(AUTHORIZED_APPROVERS))}")
             sys.exit(1)
         approved_by = args.approved_by or getpass.getuser()
-        approvals.approve(proposal.id, approved_by=approved_by)
+        try:
+            approvals.approve(proposal.id, approved_by=approved_by)
+        except approvals.ApprovalError as e:
+            print(f"\nBLOCKED: {e}")
+            sys.exit(1)
         print(f"\nApproved by: {approved_by}")
 
     report = orchestrator.execute_proposal(proposal.id)

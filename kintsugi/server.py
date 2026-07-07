@@ -23,6 +23,7 @@ from .experiments import ExperimentSpec, ExperimentType
 from . import orchestrator, approvals
 from .blast_radius import assess_risk
 from .topology import TOPOLOGY
+from .authorization import AUTHORIZED_APPROVERS
 from eval.fixtures import EXPERIMENTS
 from eval.backtest import run_backtest
 
@@ -93,12 +94,22 @@ def approve_experiment(proposal_id: str, approved_by: str) -> dict:
     separate action a human takes after reviewing the hypothesis and risk
     tier from propose_experiment — not something automatically chained
     right after proposing it.
+
+    approved_by must be on the authorized approvers list (see
+    list_authorized_approvers) — any other name is rejected, even a real
+    one, since a name by itself isn't permission.
     """
     try:
         proposal = approvals.approve(proposal_id, approved_by)
         return {"proposal_id": proposal.id, "status": proposal.status, "approved_by": proposal.approved_by}
     except approvals.ApprovalError as e:
         return {"error": str(e)}
+
+
+@mcp.tool()
+def list_authorized_approvers() -> list:
+    """List the names authorized to approve a medium/high risk experiment."""
+    return sorted(AUTHORIZED_APPROVERS)
 
 
 @mcp.tool()

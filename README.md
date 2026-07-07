@@ -16,6 +16,7 @@ Two interfaces over the same engine, so they can never disagree: an **MCP (Model
 | Hypothesis-first, not dashboard-first | Most chaos programs run the experiment, then a human eyeballs Grafana afterward and decides if it "looked okay." Kintsugi makes the assumption explicit and falsifiable *before* the fault is injected, then grades it automatically — the same discipline as a pre-registered scientific experiment. |
 | Hybrid heuristic + LLM hypothesis engine | The LLM path (Claude) reasons over a topology it's never seen before; the heuristic path is a deterministic fallback if the LLM call fails, times out, or returns garbage — so the pipeline degrades gracefully instead of going dark mid-experiment. |
 | Blast-radius risk gate, enforced in code | **The experiment's configuration decides whether human approval is required — not the AI's confidence in its own hypothesis.** A confident model can still be wrong; a risk policy can't be talked out of its job. Single-point-of-failure, high-criticality targets are always high-risk, no exceptions. |
+| Approval is separate, attributable state — not a parameter | See "A bug I found in review" below: `propose_experiment` (predicts, never executes) and `approve_experiment` (a distinct, named action) are different calls from `run_chaos_experiment` (which only checks status, never sets it). Nothing that executes a fault can also grant its own permission to do so. |
 | Runtime auto-abort | If a target's observed error rate blows past a safety threshold mid-experiment, the fault is automatically rolled back instead of running for its full configured duration — a real safety rail, not just a pre-flight check. |
 | Simulated backend by default, real backend documented | `SimulatedClusterBackend` models a small topology in-memory so the entire pipeline (hypothesis → fault → grading) runs with zero setup: no cluster, no cloud account, no API key. `KubernetesClusterBackend` is the real integration point — native pod-kill via the `kubernetes` client, Chaos Mesh CRs for latency/CPU faults — documented and structured but intentionally left for whoever points this at a real cluster, exactly like sre-copilot's `data_store.py` documents the swap to real Prometheus/PagerDuty. |
 
@@ -28,16 +29,22 @@ Two interfaces over the same engine, so they can never disagree: an **MCP (Model
                 │
                 ▼
    ┌─────────────────────┐
-   │ blast_radius.py      │  pre-flight risk assessment + approval gate
-   │ (risk tier: low/med/  │  (enforced in code, not by AI confidence)
-   │  high, ALWAYS gates   │
-   │  medium/high)         │
+   │ blast_radius.py       │  risk assessment only (low/medium/high) —
+   │ assess_risk(spec)     │  computed from the experiment's config, not
+   │                       │  from anyone's confidence in the outcome
    └──────────┬───────────┘
               ▼
    ┌─────────────────────┐
-   │ hypothesis_engine.py │  Claude (LLM) reasoning ──fallback──▶ heuristic rules
+   │ hypothesis_engine.py  │  Claude (LLM) reasoning ──fallback──▶ heuristic rules
    └──────────┬───────────┘  returns: predicted per-service status + confidence
               ▼
+   ┌─────────────────────┐
+   │ approvals.py           │  create_proposal() bundles risk + hypothesis into
+   │ propose → approve      │  a Proposal ("auto_approved" or "pending_approval").
+   │                        │  approve(id, approved_by) is a SEPARATE, named call —
+   │                        │  nothing that executes can also grant this itself.
+   └──────────┬───────────┘
+              ▼  (only if auto_approved or approved)
    ┌─────────────────────┐
    │ cluster_backend.py    │  SimulatedClusterBackend (default, zero setup)
    │  .apply_fault(spec)   │  or KubernetesClusterBackend (real cluster,
@@ -56,9 +63,26 @@ Two interfaces over the same engine, so they can never disagree: an **MCP (Model
    │  reporter.py          │  human-readable game-day report
    └──────────────────────┘
 
+   orchestrator.py ties propose → execute_proposal together.
    server.py wraps all of the above as MCP tools (list_services,
-   propose_experiment, run_chaos_experiment, run_full_backtest, …)
+   propose_experiment, approve_experiment, run_chaos_experiment,
+   list_pending_approvals, run_full_backtest, …)
 ```
+
+## A bug I found in review (and why it mattered)
+
+The first version of this project had `run_experiment(spec, approved=False)` and an MCP tool `run_chaos_experiment(..., approved: bool)` — the *same call* that executed the fault also carried the flag that was supposed to gate it. That means whoever makes that one call — including an AI agent operating the MCP tool, or a single click in the browser demo — gets to decide its own approval. The "human sign-off required" story only holds if a human is actually in that loop; a boolean parameter next to the execute button doesn't guarantee that.
+
+The fix, in `kintsugi/approvals.py`: approval is now separate, attributable *state*, not a parameter.
+
+1. `propose_experiment(spec)` computes risk + a hypothesis and returns a `Proposal`. It never executes anything, regardless of risk.
+2. Low-risk proposals are auto-approved. Medium/high-risk proposals start as `pending_approval`.
+3. `approve(proposal_id, approved_by)` is a *distinct* call, required for any pending proposal, and it records who approved it and when.
+4. `execute_proposal(proposal_id)` only runs if the proposal's status is already `auto_approved` or `approved` — it checks state, it never sets it.
+
+The browser demo (`docs/index.html`) had the matching UI problem: a one-click "Run" button on every canned experiment silently passed `approved=true`, and a "Run (pre-approved)" button sat right next to the safe "propose" button with no distinction in how easy they were to click. Both are fixed the same way: proposing (seeing the hypothesis and risk) is always a single click; running a medium/high-risk experiment requires typing the target service's name and a name to attribute the approval to before the Run button even becomes clickable.
+
+Honest limits of this fix, worth saying out loud: there's no real identity/auth layer in this demo, so an MCP agent could still call `propose_experiment` and then `approve_experiment` itself in the same conversation turn — nothing here cryptographically proves a *human* approved it. What the fix actually buys is that self-approval is no longer invisible or free: it's a second, distinct, named, logged action instead of a default parameter value, which is what makes it visible in an audit trail and gives a real integration (real auth, Slack approval buttons, PagerDuty) something to hook into.
 
 ## Quickstart
 
@@ -74,11 +98,14 @@ python demo.py --trace E2
 # See every service and canned experiment, with its risk tier:
 python demo.py --list
 
-# Ad-hoc experiment — blocked without approval if it's medium/high risk:
+# Ad-hoc experiment: shows the hypothesis + risk. If it's medium/high risk,
+# it's BLOCKED until you re-run with --approve and a named approver:
 python demo.py --experiment pod-kill --target payment-service --magnitude 1.0
-python demo.py --experiment pod-kill --target payment-service --magnitude 1.0 --approve
+python demo.py --experiment pod-kill --target payment-service --magnitude 1.0 \
+    --approve --approved-by "Your Name"
 
-# Run the test suite (16 tests: risk gate, heuristic predictions, scoring, verdicts):
+# Run the test suite (21 tests: risk assessment, heuristic predictions,
+# scoring, the approval workflow, and end-to-end verdicts):
 pytest -q
 
 # Run it as an MCP plugin (attach from Claude Desktop/Code/Cowork):
@@ -109,9 +136,9 @@ The one gap is the headline, not a flaw in the numbers. **E2** injects 250ms of 
 1. `kind create cluster --name kintsugi && kubectl apply -f k8s/demo-services.yaml`
 2. Install Chaos Mesh: `curl -sSL https://mirrors.chaos-mesh.org/v2.6.3/install.sh | bash`
 3. Implement `KubernetesClusterBackend.apply_fault()` in `kintsugi/cluster_backend.py` — native pod-kill via the `kubernetes` Python client, `kubectl apply -f k8s/chaos-mesh-examples.yaml` (or the Python Chaos Mesh CRD client) for latency/CPU faults, and poll a real Prometheus endpoint for error rate/latency during the experiment window.
-4. Pass `backend=KubernetesClusterBackend(...)` into `kintsugi.orchestrator.run_experiment(...)`.
+4. Pass `backend=KubernetesClusterBackend(...)` into `kintsugi.orchestrator.execute_proposal(...)`.
 
-The blast-radius gate, auto-abort threshold, hypothesis engine, and scorer don't change — only the backend that actually executes the fault does.
+The risk assessment, approval workflow, auto-abort threshold, hypothesis engine, and scorer don't change — only the backend that actually executes the fault does. If you're wiring this to a real approval flow (Slack button, PagerDuty, an internal tool), that's exactly what should call `approve_experiment` — not the same agent/service that's asking to run the experiment in the first place.
 
 ## Repo layout
 
@@ -120,12 +147,13 @@ kintsugi/
 ├── kintsugi/
 │   ├── topology.py          # service graph (replicas, retry, breaker, timeout, deps)
 │   ├── experiments.py       # ExperimentSpec / ExperimentType definitions
-│   ├── blast_radius.py      # risk-tiered pre-flight approval gate
+│   ├── blast_radius.py      # risk assessment (low/medium/high) from the experiment's config
+│   ├── approvals.py         # propose -> approve -> execute state machine (the self-approval bug fix)
 │   ├── cluster_backend.py   # SimulatedClusterBackend (default) + KubernetesClusterBackend (real, documented)
 │   ├── hypothesis_engine.py # LLM + heuristic hypothesis generation
 │   ├── scorer.py            # grades actual vs. predicted outcomes
 │   ├── reporter.py          # builds/prints the game-day report
-│   ├── orchestrator.py      # end-to-end pipeline (preflight -> hypothesis -> execute -> score -> report)
+│   ├── orchestrator.py      # propose_experiment + execute_proposal, ties everything together
 │   └── server.py            # MCP server exposing everything as agent tools
 ├── eval/
 │   ├── fixtures.py          # the 4 canned experiments (E1-E4)

@@ -9,7 +9,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from kintsugi.orchestrator import run_experiment
+from kintsugi import orchestrator, approvals
 from kintsugi.reporter import print_report
 from eval.fixtures import EXPERIMENTS
 
@@ -17,9 +17,12 @@ from eval.fixtures import EXPERIMENTS
 def run_backtest(verbose: bool = False) -> dict:
     reports = []
     for spec in EXPERIMENTS:
-        # approved=True: this represents a pre-approved, signed-off game day,
-        # not the CLI/MCP default (which enforces the approval gate for real).
-        report = run_experiment(spec, approved=True)
+        proposal = orchestrator.propose_experiment(spec)
+        if proposal.status == "pending_approval":
+            # Represents a pre-approved, signed-off game day — a named,
+            # attributable approval, not a bypassed check.
+            approvals.approve(proposal.id, approved_by="game-day-signoff (backtest)")
+        report = orchestrator.execute_proposal(proposal.id)
         reports.append(report)
         if verbose:
             print_report(report)

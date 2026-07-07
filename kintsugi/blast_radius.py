@@ -1,9 +1,15 @@
-"""Pre-flight safety rails — these run BEFORE any fault is injected.
+"""Risk assessment — computes a risk tier from the experiment's
+*configuration*, not from the AI's confidence in its own hypothesis. A
+confident model can still be wrong; a risk policy can't be talked out of
+its job.
 
-Mirrors the risk-tiered gate in sre-copilot: the experiment's
-*configuration* decides whether human approval is required, not the AI's
-confidence in its own hypothesis. A confident model can still be wrong;
-a risk policy can't be talked out of its job.
+This module used to also own the approval gate itself, via a
+`preflight_check(spec, approved: bool)` function. That function is gone:
+it let whoever called it decide its own `approved` value in the same
+call that ran the experiment, which is a self-approval bug (see
+approvals.py's module docstring for the full story and the fix). Risk
+assessment (this file) and approval (approvals.py) are now deliberately
+separate concerns.
 """
 from .experiments import ExperimentSpec, ExperimentType
 from .topology import TOPOLOGY
@@ -59,14 +65,3 @@ def assess_risk(spec: ExperimentSpec) -> str:
         return "high" if high_value else "medium"
 
     return "medium"
-
-
-def preflight_check(spec: ExperimentSpec, approved: bool = False) -> None:
-    """Raises BlastRadiusViolation if the experiment can't proceed as-is."""
-    risk = assess_risk(spec)
-    if risk in ("medium", "high") and not approved:
-        raise BlastRadiusViolation(
-            f"Experiment '{spec.id}' ({spec.type.value} on '{spec.target}') is "
-            f"risk-tier '{risk}' and requires explicit human approval "
-            f"(pass approved=True) before it can execute."
-        )

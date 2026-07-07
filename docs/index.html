@@ -17,7 +17,12 @@
   }
   .wrap { max-width: 900px; margin: 0 auto; }
   h1 { font-size: 1.6rem; margin-bottom: 0.25rem; }
-  .subtitle { color: var(--muted); margin-bottom: 2rem; font-size: 0.95rem; }
+  .subtitle { color: var(--muted); margin-bottom: 1rem; font-size: 0.95rem; }
+  .sim-banner {
+    background: rgba(217,164,65,0.1); border: 1px solid rgba(217,164,65,0.35);
+    border-radius: 8px; padding: 0.65rem 0.9rem; font-size: 0.8rem; color: var(--degraded);
+    margin-bottom: 1.5rem;
+  }
   .panel {
     background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
     padding: 1.25rem 1.5rem; margin-bottom: 1.5rem;
@@ -38,17 +43,19 @@
     background: var(--accent); color: #1a1400; border: none; border-radius: 6px;
     padding: 0.55rem 1.1rem; font-weight: 600; cursor: pointer; font-size: 0.85rem;
   }
-  button:hover { filter: brightness(1.08); }
-  button.approve { background: transparent; border: 1px solid var(--accent); color: var(--accent); }
+  button:hover:not(:disabled) { filter: brightness(1.08); }
+  button:disabled { opacity: 0.4; cursor: not-allowed; }
+  button.secondary { background: transparent; border: 1px solid var(--border); color: var(--text); }
+  button.danger { background: var(--failed); color: #2a0d0a; }
   .canned-list { display: flex; flex-direction: column; gap: 0.5rem; }
   .canned { display: flex; justify-content: space-between; align-items: center; border: 1px solid var(--border);
-    border-radius: 8px; padding: 0.6rem 0.9rem; font-size: 0.85rem; }
-  .canned .desc { color: var(--muted); font-size: 0.78rem; max-width: 65%; }
-  .risk-tag { font-size: 0.72rem; padding: 0.15rem 0.5rem; border-radius: 999px; font-weight: 600; }
+    border-radius: 8px; padding: 0.6rem 0.9rem; font-size: 0.85rem; gap: 1rem; }
+  .canned .desc { color: var(--muted); font-size: 0.78rem; }
+  .risk-tag { font-size: 0.72rem; padding: 0.15rem 0.5rem; border-radius: 999px; font-weight: 600; white-space: nowrap; }
   .risk-low { background: rgba(76,175,125,0.15); color: var(--healthy); }
   .risk-medium { background: rgba(217,164,65,0.15); color: var(--degraded); }
   .risk-high { background: rgba(226,87,76,0.15); color: var(--failed); }
-  #output { min-height: 40px; }
+  #output { min-height: 20px; }
   .status-badge { font-size: 0.72rem; padding: 0.1rem 0.5rem; border-radius: 999px; font-weight: 700; text-transform: uppercase; }
   .status-healthy { background: rgba(76,175,125,0.18); color: var(--healthy); }
   .status-degraded { background: rgba(217,164,65,0.18); color: var(--degraded); }
@@ -58,15 +65,28 @@
   .verdict-banner { border-radius: 8px; padding: 0.9rem 1.1rem; margin-top: 1rem; font-size: 0.9rem; }
   .verdict-match { background: rgba(76,175,125,0.12); border: 1px solid rgba(76,175,125,0.4); }
   .verdict-gap { background: rgba(226,87,76,0.12); border: 1px solid rgba(226,87,76,0.4); }
-  .blocked { background: rgba(226,87,76,0.12); border: 1px solid rgba(226,87,76,0.4); border-radius: 8px; padding: 0.9rem 1.1rem; font-size: 0.9rem; }
+  .approval-box {
+    background: rgba(217,164,65,0.08); border: 1px solid rgba(217,164,65,0.4);
+    border-radius: 8px; padding: 1rem 1.1rem; font-size: 0.85rem;
+  }
+  .approval-box .field { margin-top: 0.6rem; margin-bottom: 0.8rem; }
+  .approval-box input[type=text] { width: 100%; max-width: 320px; }
+  .hint { color: var(--muted); font-size: 0.78rem; margin-top: 0.4rem; }
   .foot { color: var(--muted); font-size: 0.78rem; margin-top: 2rem; text-align: center; }
   a { color: var(--accent); }
+  code { background: #0f1115; padding: 0.1rem 0.35rem; border-radius: 4px; }
 </style>
 </head>
 <body>
 <div class="wrap">
   <h1>Kintsugi</h1>
   <div class="subtitle">AI-hypothesis-driven chaos engineering — runs entirely in your browser, no backend, no install. Same fault-propagation model as the Python package.</div>
+  <div class="sim-banner">
+    <strong>This page is a client-side simulation only.</strong> Nothing you click here touches any real
+    infrastructure — it re-implements the topology model in JavaScript so you can try it with zero setup.
+    The real safety gate (propose → approve → execute, enforced server-side) lives in
+    <code>kintsugi/approvals.py</code> in the source repo.
+  </div>
 
   <div class="panel">
     <h2>Demo topology</h2>
@@ -79,7 +99,7 @@
   </div>
 
   <div class="panel">
-    <h2>Run an experiment</h2>
+    <h2>Propose an experiment</h2>
     <div class="form-row">
       <div class="field">
         <label>Fault type</label>
@@ -94,12 +114,12 @@
         <select id="target"></select>
       </div>
       <div class="field">
-        <label id="magLabel">Magnitude</label>
+        <label>Magnitude</label>
         <input id="magnitude" type="number" value="1.0" step="0.05">
       </div>
-      <button onclick="runExperiment(false)">Propose + Run</button>
-      <button class="approve" onclick="runExperiment(true)">Run (pre-approved)</button>
+      <button onclick="proposeExperiment()">Get Hypothesis &amp; Risk</button>
     </div>
+    <div class="hint">This only computes a prediction and a risk tier — it never executes anything by itself.</div>
     <div id="output"></div>
   </div>
 
@@ -112,6 +132,13 @@
 <script>
 // ---- Same model as kintsugi/topology.py, kintsugi/cluster_backend.py,
 // kintsugi/hypothesis_engine.py, kintsugi/scorer.py, ported to JS. ----
+//
+// Interaction model matches kintsugi/approvals.py: proposing a run is
+// always free/safe (it only predicts). Running it is a SEPARATE step,
+// and for medium/high risk targets that step is disabled until you type
+// the target's name (a stand-in for a real named-approver check) — so
+// there's no single click anywhere on this page that both decides an
+// action is safe AND carries it out.
 
 const TOPOLOGY = {
   "checkout-service": { replicas: 4, retry: true, breaker: true, timeout: true, criticality: "high", dependsOn: ["payment-service", "inventory-service"], external: false },
@@ -256,39 +283,80 @@ function renderCanned() {
   el.innerHTML = CANNED.map(c => {
     const risk = assessRisk(c.type, c.target, c.magnitude);
     return `<div class="canned">
-      <div><strong>${c.id}</strong> — ${c.type} on ${c.target} (magnitude=${c.magnitude})
+      <div>
+        <strong>${c.id}</strong> — ${c.type} on ${c.target} (magnitude=${c.magnitude})
         <span class="risk-tag risk-${risk}">${risk} risk</span>
         <div class="desc">${c.desc}</div>
       </div>
-      <button onclick="runCanned('${c.id}')">Run</button>
+      <button class="secondary" onclick="loadCanned('${c.id}')">Load into form ↑</button>
     </div>`;
   }).join("");
 }
 
-function runCanned(id) {
+// Loading a canned experiment only pre-fills the propose form — it does
+// NOT run anything. There's exactly one path to execution on this whole
+// page, and it always goes through proposeExperiment() below.
+function loadCanned(id) {
   const c = CANNED.find(x => x.id === id);
   document.getElementById("type").value = c.type;
   document.getElementById("target").value = c.target;
   document.getElementById("magnitude").value = c.magnitude;
-  runExperiment(true);
+  document.getElementById("output").innerHTML = "";
+  window.scrollTo({ top: document.querySelector(".panel:last-of-type").offsetTop - 20, behavior: "smooth" });
 }
 
-function runExperiment(approved) {
+function proposeExperiment() {
   const type = document.getElementById("type").value;
   const target = document.getElementById("target").value;
   const magnitude = parseFloat(document.getElementById("magnitude").value);
   const risk = assessRisk(type, target, magnitude);
+  const predicted = hypothesize(type, target, magnitude);
   const out = document.getElementById("output");
 
-  if ((risk === "medium" || risk === "high") && !approved) {
-    out.innerHTML = `<div class="blocked">
-      <strong>BLOCKED</strong> — this experiment is risk-tier <strong>${risk}</strong>
-      (target: ${target}) and needs explicit approval before it runs.
-      Click "Run (pre-approved)" to simulate a signed-off game day.
-    </div>`;
-    return;
+  const hypothesisRows = Object.entries(predicted).map(([svc, status]) =>
+    `<div class="row"><span>${svc}</span><span class="status-badge status-${status}">predicted: ${status}</span></div>`
+  ).join("");
+
+  let actionHtml;
+  if (risk === "low") {
+    actionHtml = `
+      <div class="hint" style="margin-bottom:0.6rem;">Low risk — still requires an explicit click to run, but no named approval needed.</div>
+      <button onclick="runExperiment('${type}','${target}',${magnitude})">Run Experiment</button>`;
+  } else {
+    // Medium/high risk: the Run button is disabled until the visitor
+    // types the exact target name — a stand-in, in this static demo, for
+    // a real named-approver / confirmation step. There is no click that
+    // skips straight to execution.
+    actionHtml = `
+      <div class="approval-box">
+        <strong>This is ${risk}-risk.</strong> ${risk === "high" ? "It targets a single point of failure on a high-criticality service." : "Confirm before running."}
+        <div class="field">
+          <label for="confirmTarget">Type the target service name to confirm ("${target}"):</label>
+          <input type="text" id="confirmTarget" oninput="checkConfirm('${target}')" placeholder="${target}">
+        </div>
+        <div class="field">
+          <label for="approverName">Approved by (your name):</label>
+          <input type="text" id="approverName" oninput="checkConfirm('${target}')" placeholder="Your name">
+        </div>
+        <button class="danger" id="runBtn" disabled onclick="runExperiment('${type}','${target}',${magnitude})">Approve &amp; Run</button>
+      </div>`;
   }
 
+  out.innerHTML = `<div class="panel" style="margin-top:0.5rem;">
+    <div style="color:var(--muted); font-size:0.8rem; margin-bottom:0.5rem;">Risk tier: <strong>${risk}</strong></div>
+    ${hypothesisRows}
+    ${actionHtml}
+    <div id="result"></div>
+  </div>`;
+}
+
+function checkConfirm(target) {
+  const typed = document.getElementById("confirmTarget").value.trim();
+  const approver = document.getElementById("approverName").value.trim();
+  document.getElementById("runBtn").disabled = !(typed === target && approver.length > 0);
+}
+
+function runExperiment(type, target, magnitude) {
   const predicted = hypothesize(type, target, magnitude);
   const actual = simulate(type, target, magnitude);
 
@@ -309,8 +377,7 @@ function runExperiment(approved) {
     ? `<div class="verdict-banner verdict-gap"><strong>GAP FOUND</strong> — the hypothesis was too optimistic somewhere above. That's a real resilience gap worth fixing.</div>`
     : `<div class="verdict-banner verdict-match"><strong>MATCH</strong> — system behaved exactly as hypothesized. No surprises.</div>`;
 
-  out.innerHTML = `<div class="panel" style="margin-top:0.5rem;">
-    <div style="color:var(--muted); font-size:0.8rem; margin-bottom:0.5rem;">Risk tier: <strong>${risk}</strong> · duration ${document.getElementById("magnitude").value ? "" : ""}</div>
+  document.getElementById("result").innerHTML = `<div style="margin-top:1rem; border-top:1px solid var(--border); padding-top:1rem;">
     ${rows}
     ${verdictHtml}
   </div>`;

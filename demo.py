@@ -4,7 +4,13 @@ Quickstart:
     python demo.py                                    # full backtest across the canned suite
     python demo.py --trace E2                         # detailed trace of one canned experiment
     python demo.py --list                              # show services + canned experiments
-    python demo.py --experiment pod-kill --target payment-service --magnitude 1.0 --approve
+
+    # Ad-hoc experiment: proposes + shows the hypothesis. If it's medium/high
+    # risk, it's BLOCKED until you re-run with --approve and a named approver:
+    python demo.py --experiment pod-kill --target payment-service --magnitude 1.0
+    python demo.py --experiment pod-kill --target payment-service --magnitude 1.0 \\
+        --approve --approved-by "Ramya Harika"
+
     python -m kintsugi.server                          # run as an MCP plugin
 
 By default everything runs against SimulatedClusterBackend — no
@@ -13,12 +19,13 @@ ANTHROPIC_API_KEY to switch the hypothesis engine from heuristic to real
 Claude reasoning.
 """
 import argparse
+import getpass
 import sys
 
 from kintsugi.experiments import ExperimentSpec, ExperimentType
-from kintsugi.orchestrator import run_experiment
+from kintsugi import orchestrator, approvals
 from kintsugi.reporter import print_report
-from kintsugi.blast_radius import BlastRadiusViolation, assess_risk
+from kintsugi.blast_radius import assess_risk
 from kintsugi.topology import TOPOLOGY
 from eval.fixtures import EXPERIMENTS
 from eval.backtest import run_backtest
@@ -44,7 +51,10 @@ def cmd_trace(experiment_id: str):
     if not spec:
         print(f"No canned experiment '{experiment_id}'. Use --list to see options.")
         sys.exit(1)
-    report = run_experiment(spec, approved=True)
+    proposal = orchestrator.propose_experiment(spec)
+    if proposal.status == "pending_approval":
+        approvals.approve(proposal.id, approved_by="game-day-signoff (CLI trace)")
+    report = orchestrator.execute_proposal(proposal.id)
     print_report(report)
 
 
@@ -54,11 +64,21 @@ def cmd_adhoc(args):
         magnitude=args.magnitude, duration_s=args.duration,
         description="Ad-hoc experiment from the CLI.",
     )
-    try:
-        report = run_experiment(spec, approved=args.approve)
-    except BlastRadiusViolation as e:
-        print(f"BLOCKED: {e}")
-        sys.exit(1)
+    proposal = orchestrator.propose_experiment(spec)
+    print(f"Proposal {proposal.id}: risk={proposal.risk}, status={proposal.status}")
+    print(f"Hypothesis ({proposal.hypothesis.mode}, confidence {proposal.hypothesis.confidence:.0%}):")
+    print(f"  {proposal.hypothesis.reasoning}")
+
+    if proposal.status == "pending_approval":
+        if not args.approve:
+            print(f"\nBLOCKED: this experiment is risk-tier '{proposal.risk}' and requires approval.")
+            print(f'Re-run with: --approve --approved-by "Your Name"')
+            sys.exit(1)
+        approved_by = args.approved_by or getpass.getuser()
+        approvals.approve(proposal.id, approved_by=approved_by)
+        print(f"\nApproved by: {approved_by}")
+
+    report = orchestrator.execute_proposal(proposal.id)
     print_report(report)
 
 
@@ -70,7 +90,8 @@ def main():
     parser.add_argument("--target", help="Ad-hoc experiment target service")
     parser.add_argument("--magnitude", type=float, help="Ad-hoc experiment magnitude")
     parser.add_argument("--duration", type=int, default=60, help="Ad-hoc experiment duration (s)")
-    parser.add_argument("--approve", action="store_true", help="Pre-approve a medium/high risk ad-hoc experiment")
+    parser.add_argument("--approve", action="store_true", help="Approve a medium/high risk ad-hoc experiment")
+    parser.add_argument("--approved-by", help="Name of the approver (required with --approve for a real audit trail; defaults to your OS username)")
     args = parser.parse_args()
 
     if args.list:

@@ -6,11 +6,11 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import pytest
 
 from kintsugi.experiments import ExperimentSpec, ExperimentType
-from kintsugi.blast_radius import assess_risk, preflight_check, BlastRadiusViolation
+from kintsugi.blast_radius import assess_risk, BlastRadiusViolation
 from kintsugi.hypothesis_engine import generate_heuristic, Hypothesis
 from kintsugi.cluster_backend import SimulatedClusterBackend, ExecutionResult, ServiceOutcome
 from kintsugi.scorer import score
-from kintsugi.orchestrator import run_experiment
+from kintsugi import approvals, orchestrator
 from eval.fixtures import EXPERIMENTS
 
 
@@ -24,44 +24,28 @@ def test_assess_risk_small_pod_kill_on_redundant_service_is_low():
     assert assess_risk(spec) == "low"
 
 
-def test_preflight_blocks_high_risk_without_approval():
-    spec = ExperimentSpec(id="t3", type=ExperimentType.POD_KILL, target="payment-service", magnitude=1.0)
-    with pytest.raises(BlastRadiusViolation):
-        preflight_check(spec, approved=False)
-
-
-def test_preflight_allows_high_risk_with_approval():
-    spec = ExperimentSpec(id="t4", type=ExperimentType.POD_KILL, target="payment-service", magnitude=1.0)
-    preflight_check(spec, approved=True)  # should not raise
-
-
-def test_preflight_allows_low_risk_without_approval():
-    spec = ExperimentSpec(id="t5", type=ExperimentType.POD_KILL, target="inventory-service", magnitude=0.33)
-    preflight_check(spec, approved=False)  # should not raise
-
-
-def test_preflight_rejects_unknown_service():
-    spec = ExperimentSpec(id="t6", type=ExperimentType.POD_KILL, target="does-not-exist", magnitude=1.0)
+def test_assess_risk_rejects_unknown_service():
+    spec = ExperimentSpec(id="t3", type=ExperimentType.POD_KILL, target="does-not-exist", magnitude=1.0)
     with pytest.raises(BlastRadiusViolation):
         assess_risk(spec)
 
 
 def test_heuristic_predicts_payment_service_failure_on_pod_kill():
-    spec = ExperimentSpec(id="t7", type=ExperimentType.POD_KILL, target="payment-service", magnitude=1.0)
+    spec = ExperimentSpec(id="t4", type=ExperimentType.POD_KILL, target="payment-service", magnitude=1.0)
     hyp = generate_heuristic(spec)
     assert hyp.predicted["payment-service"] == "failed"
     assert hyp.predicted["checkout-service"] == "degraded"
 
 
 def test_simulated_backend_pod_kill_matches_expected_severity():
-    spec = ExperimentSpec(id="t8", type=ExperimentType.POD_KILL, target="payment-service", magnitude=1.0)
+    spec = ExperimentSpec(id="t5", type=ExperimentType.POD_KILL, target="payment-service", magnitude=1.0)
     result = SimulatedClusterBackend().apply_fault(spec)
     assert result.outcomes["payment-service"].status == "failed"
-    assert result.auto_aborted is True  # error rate should trip the safety threshold
+    assert result.auto_aborted is True  # error rate should trip the runtime safety threshold
 
 
 def test_simulated_backend_redundant_pod_kill_stays_healthy():
-    spec = ExperimentSpec(id="t9", type=ExperimentType.POD_KILL, target="inventory-service", magnitude=0.33)
+    spec = ExperimentSpec(id="t6", type=ExperimentType.POD_KILL, target="inventory-service", magnitude=0.33)
     result = SimulatedClusterBackend().apply_fault(spec)
     assert result.outcomes["inventory-service"].status == "healthy"
     assert result.outcomes["checkout-service"].status == "healthy"
@@ -81,6 +65,68 @@ def test_scorer_reports_match_when_predictions_align():
     assert verdict.overall == "match"
 
 
+# --- Approval workflow -------------------------------------------------
+# Regression tests for a real bug: an earlier version let the same call
+# that executed an experiment also set its own `approved=True`. Approval
+# is now separate state, set only by a distinct approve() call.
+
+def test_low_risk_proposal_is_auto_approved():
+    spec = ExperimentSpec(id="a1", type=ExperimentType.POD_KILL, target="inventory-service", magnitude=0.33)
+    proposal = approvals.create_proposal(spec)
+    assert proposal.status == "auto_approved"
+
+
+def test_high_risk_proposal_is_pending_until_approved():
+    spec = ExperimentSpec(id="a2", type=ExperimentType.POD_KILL, target="payment-service", magnitude=1.0)
+    proposal = approvals.create_proposal(spec)
+    assert proposal.status == "pending_approval"
+    assert proposal.approved_by is None
+
+
+def test_execute_blocks_pending_proposal():
+    spec = ExperimentSpec(id="a3", type=ExperimentType.POD_KILL, target="payment-service", magnitude=1.0)
+    proposal = approvals.create_proposal(spec)
+    with pytest.raises(approvals.ApprovalError):
+        orchestrator.execute_proposal(proposal.id)
+
+
+def test_execute_succeeds_after_approval_and_records_approver():
+    spec = ExperimentSpec(id="a4", type=ExperimentType.POD_KILL, target="payment-service", magnitude=1.0)
+    proposal = approvals.create_proposal(spec)
+    approvals.approve(proposal.id, approved_by="ramya")
+    report = orchestrator.execute_proposal(proposal.id)
+    assert report["approved_by"] == "ramya"
+
+
+def test_approve_requires_a_named_approver():
+    spec = ExperimentSpec(id="a5", type=ExperimentType.POD_KILL, target="payment-service", magnitude=1.0)
+    proposal = approvals.create_proposal(spec)
+    with pytest.raises(approvals.ApprovalError):
+        approvals.approve(proposal.id, approved_by="   ")
+
+
+def test_cannot_approve_unknown_proposal():
+    with pytest.raises(approvals.ApprovalError):
+        approvals.approve("does-not-exist", approved_by="ramya")
+
+
+def test_cannot_execute_same_proposal_twice():
+    spec = ExperimentSpec(id="a6", type=ExperimentType.POD_KILL, target="inventory-service", magnitude=0.33)
+    proposal = approvals.create_proposal(spec)  # auto_approved (low risk)
+    orchestrator.execute_proposal(proposal.id)
+    with pytest.raises(approvals.ApprovalError):
+        orchestrator.execute_proposal(proposal.id)
+
+
+def test_cannot_reapprove_an_executed_proposal():
+    spec = ExperimentSpec(id="a7", type=ExperimentType.POD_KILL, target="payment-service", magnitude=1.0)
+    proposal = approvals.create_proposal(spec)
+    approvals.approve(proposal.id, approved_by="ramya")
+    orchestrator.execute_proposal(proposal.id)
+    with pytest.raises(approvals.ApprovalError):
+        approvals.approve(proposal.id, approved_by="someone-else")
+
+
 @pytest.mark.parametrize("experiment_id,expected_verdict", [
     ("E1", "match"),
     ("E2", "gap_found"),
@@ -89,11 +135,16 @@ def test_scorer_reports_match_when_predictions_align():
 ])
 def test_canned_experiments_produce_expected_verdicts(experiment_id, expected_verdict):
     spec = next(s for s in EXPERIMENTS if s.id == experiment_id)
-    report = run_experiment(spec, approved=True)
+    proposal = orchestrator.propose_experiment(spec)
+    if proposal.status == "pending_approval":
+        approvals.approve(proposal.id, approved_by="game-day-signoff (test)")
+    report = orchestrator.execute_proposal(proposal.id)
     assert report["verdict"]["overall"] == expected_verdict
 
 
 def test_e1_auto_aborts_on_hard_pod_kill():
     spec = next(s for s in EXPERIMENTS if s.id == "E1")
-    report = run_experiment(spec, approved=True)
+    proposal = orchestrator.propose_experiment(spec)
+    approvals.approve(proposal.id, approved_by="game-day-signoff (test)")
+    report = orchestrator.execute_proposal(proposal.id)
     assert report["auto_aborted"] is True
